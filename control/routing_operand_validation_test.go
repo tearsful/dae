@@ -54,6 +54,8 @@ func TestRoutingRuleRejectsUnknownL4ProtoAndIPVersion(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{consts.Function_L4Proto, "tcp"},
 		{consts.Function_L4Proto, "udp"},
+		{consts.Function_L4Proto, "tcp+udp"},
+		{consts.Function_L4Proto, "udp+tcp"},
 		{consts.Function_IpVersion, "4"},
 		{consts.Function_IpVersion, "6"},
 	} {

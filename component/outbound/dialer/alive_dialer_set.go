@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/daeuniverse/dae/common/consts"
-	"github.com/tearsful/outbound/pkg/fastrand"
 	"github.com/sirupsen/logrus"
+	"github.com/tearsful/outbound/pkg/fastrand"
 )
 
 const (
@@ -552,6 +552,7 @@ func (a *AliveDialerSet) NotifyLatencyChange(dialer *Dialer, alive bool) {
 			a.aliveEntries[index].sortingLatency = sortingLatency
 		}
 		wasNoAliveDialer := a.minLatency.dialer == nil
+		prevBest := a.minLatency.dialer
 		if wasNoAliveDialer || sortingLatency < a.minLatency.sortingLatency {
 			a.minLatency.dialer = dialer
 			a.minLatency.sortingLatency = sortingLatency
@@ -566,7 +567,10 @@ func (a *AliveDialerSet) NotifyLatencyChange(dialer *Dialer, alive bool) {
 			a.aliveChangeCallback(true)
 			a.mu.Lock()
 		}
-		if a.log.IsLevelEnabled(logrus.InfoLevel) {
+		// Only emit the event when the selected dialer actually changes.
+		// Unconditional Info spam filled docker logs on every traffic-driven
+		// NotifyAlive for data-UDP domains.
+		if a.minLatency.dialer != prevBest && a.log.IsLevelEnabled(logrus.InfoLevel) {
 			a.log.WithFields(logrus.Fields{
 				"group":   a.dialerGroupName,
 				"network": a.CheckTyp.String(),

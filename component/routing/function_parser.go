@@ -110,13 +110,20 @@ func L4ProtoParserFactory(callback func(f *config_parser.Function, l4protoType c
 	return emptyKeyOnly(func(log *logrus.Logger, f *config_parser.Function, key string, paramValueGroup []string, overrideOutbound *Outbound) (err error) {
 		var l4protoType consts.L4ProtoType
 		for _, v := range paramValueGroup {
-			switch v {
-			case "tcp":
-				l4protoType |= consts.L4ProtoType_TCP
-			case "udp":
-				l4protoType |= consts.L4ProtoType_UDP
-			default:
-				return fmt.Errorf("l4proto: unknown value %v; supported values are tcp and udp", strconv.Quote(v))
+			// Accept both l4proto(tcp, udp) and the common compact form l4proto(tcp+udp).
+			for _, part := range strings.Split(v, "+") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				switch part {
+				case "tcp":
+					l4protoType |= consts.L4ProtoType_TCP
+				case "udp":
+					l4protoType |= consts.L4ProtoType_UDP
+				default:
+					return fmt.Errorf("l4proto: unknown value %v; supported values are tcp, udp, and tcp+udp", strconv.Quote(v))
+				}
 			}
 		}
 		if l4protoType == 0 {

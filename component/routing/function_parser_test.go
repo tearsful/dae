@@ -96,6 +96,17 @@ func valueOnlyParsers() []valueOnlyParser {
 			},
 		},
 		{
+			name:   consts.Function_L4Proto,
+			values: []string{"tcp+udp"},
+			parse: func(t *testing.T, key string) error {
+				parser := L4ProtoParserFactory(func(_ *config_parser.Function, l4proto consts.L4ProtoType, _ *Outbound) error {
+					require.Equal(t, consts.L4ProtoType_TCP|consts.L4ProtoType_UDP, l4proto)
+					return nil
+				})
+				return parser(valueOnlyTestLogger(), &config_parser.Function{Name: consts.Function_L4Proto}, key, []string{"tcp+udp"}, &Outbound{})
+			},
+		},
+		{
 			name:   consts.Function_IpVersion,
 			values: []string{"4"},
 			parse: func(t *testing.T, key string) error {

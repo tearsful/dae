@@ -203,6 +203,22 @@ func newRealTCHookBackend() tcHookBackend {
 			err := spec.run(func() error {
 				var err error
 				attached, err = ciliumLink.AttachTCX(opts)
+				if err == nil || !isTCXAttachExists(err) {
+					return err
+				}
+				// A previous generation (or a failed rollback) can leave an
+				// orphaned TCX program whose fd we no longer own. Replace it
+				// instead of aborting the whole reload with FATAL.
+				result, qerr := ciliumLink.QueryPrograms(ciliumLink.QueryOptions{
+					Target: spec.Ifindex,
+					Attach: spec.attachType(),
+				})
+				if qerr != nil || len(result.Programs) == 0 {
+					return err
+				}
+				retry := opts
+				retry.Anchor = ciliumLink.ReplaceProgramByID(result.Programs[0].ID)
+				attached, err = ciliumLink.AttachTCX(retry)
 				return err
 			})
 			if err != nil {
@@ -278,6 +294,17 @@ type tcHookSet struct {
 	groups  map[tcHookGroupKey]*tcHookGroup
 	txn     *tcHookTransaction
 	closed  bool
+}
+
+func isTCXAttachExists(err error) bool {
+	if err == nil {
+		return false
+	}
+	if stderrors.Is(err, unix.EEXIST) {
+		return true
+	}
+	// cilium/ebpf wraps the syscall as "attach tcx link: file exists".
+	return strings.Contains(strings.ToLower(err.Error()), "file exists")
 }
 
 func newTCHookSet(log *logrus.Logger) *tcHookSet {
