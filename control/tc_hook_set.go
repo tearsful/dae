@@ -208,11 +208,12 @@ func newRealTCHookBackend() tcHookBackend {
 				}
 				// A previous generation (or a failed rollback) can leave an
 				// orphaned TCX program whose fd we no longer own. Prefer
-				// replacing a dae/daed-named orphan; never clobber an
-				// unrelated third-party program when several are attached.
+				// replacing a dae datapath orphan (userspace label dae*/daed*
+				// or kernel ELF name tproxy_*); never clobber an unrelated
+				// third-party program when several are attached.
 				replaceID, ok := orphanedDaeTCXProgramID(spec.Ifindex, spec.attachType(), spec.Name)
 				if !ok {
-					return err
+					return fmt.Errorf("%w (no replaceable dae/tproxy TCX orphan at ifindex=%d attach=%v want=%q)", err, spec.Ifindex, spec.attachType(), spec.Name)
 				}
 				retry := opts
 				retry.Anchor = ciliumLink.ReplaceProgramByID(replaceID)
@@ -307,9 +308,9 @@ func isTCXAttachExists(err error) bool {
 
 // orphanedDaeTCXProgramID picks a replace target among programs already
 // attached at (ifindex, attach). Preference order:
-//  1. exact name match with wantName (truncated BPF name ok via HasPrefix)
-//  2. any program whose name starts with "dae" / "daed"
-//  3. the sole attached program (legacy single-hook interfaces)
+//  1. hook-identity match with wantName (see tcxNameMatchesWant)
+//  2. any dae-family program (userspace dae*/daed* or kernel tproxy_*)
+//  3. the sole attached program when unnamed or dae-family
 //
 // If multiple non-dae programs are present, refuse so we do not replace a
 // third-party hook.
@@ -360,12 +361,41 @@ func tcxProgramName(id ebpf.ProgramID) string {
 	return info.Name
 }
 
+// tcxHookIdentity strips the userspace AppName / ELF section prefix so
+// daed_dae0peer_ingress and truncated tproxy_dae0peer compare as the same hook.
+func tcxHookIdentity(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range []string{"tproxy_", "daed_", "dae-wing_", "dae_"} {
+		if strings.HasPrefix(lower, prefix) {
+			return lower[len(prefix):]
+		}
+	}
+	return lower
+}
+
 // tcxNameMatchesWant compares a kernel program name with the desired hook name.
 // BPF names are often truncated (16 bytes incl. NUL), so a sufficiently long
 // prefix either way still counts as the same hook. Empty names never match
 // (HasPrefix(want, "") is true for every want). Very short prefixes such as
 // "dae" are rejected so they cannot match every dae_* want.
+//
+// Userspace hook labels use consts.AppName (dae/daed/dae-wing) while the
+// loaded ELF keeps the C section name (tproxy_*). Identities are compared
+// after stripping those prefixes.
 func tcxNameMatchesWant(name, wantName string) bool {
+	if name == "" || wantName == "" {
+		return false
+	}
+	if name == wantName {
+		return true
+	}
+	if tcxIdentityMatches(tcxHookIdentity(name), tcxHookIdentity(wantName)) {
+		return true
+	}
+	return tcxIdentityMatches(name, wantName)
+}
+
+func tcxIdentityMatches(name, wantName string) bool {
 	if name == "" || wantName == "" {
 		return false
 	}
@@ -387,8 +417,9 @@ func isDaeTCXProgramName(name string) bool {
 		return false
 	}
 	lower := strings.ToLower(name)
-	// "dae" covers both consts.AppName ("dae") and panel builds named "daed".
-	return strings.HasPrefix(lower, "dae")
+	// Userspace labels: dae / daed / dae-wing. Kernel ELF names for the
+	// datapath programs stay on the C section prefix tproxy_*.
+	return strings.HasPrefix(lower, "dae") || strings.HasPrefix(lower, "tproxy_")
 }
 
 func newTCHookSet(log *logrus.Logger) *tcHookSet {

@@ -699,6 +699,13 @@ func TestTcxNameMatchesWant(t *testing.T) {
 	if tcxNameMatchesWant("cilium_tcx", "dae_dae0peer_ingress") {
 		t.Fatal("unrelated name must not match")
 	}
+	// Regression: kernel keeps ELF section name tproxy_*, userspace want uses AppName.
+	if !tcxNameMatchesWant("tproxy_dae0peer", "daed_dae0peer_ingress") {
+		t.Fatal("truncated tproxy_dae0peer must match daed_dae0peer_ingress via hook identity")
+	}
+	if !tcxNameMatchesWant("tproxy_dae0_ing", "dae_dae0_ingress") {
+		t.Fatal("truncated tproxy_dae0_ing must match dae_dae0_ingress")
+	}
 }
 
 func TestIsDaeTCXProgramName(t *testing.T) {
@@ -710,6 +717,9 @@ func TestIsDaeTCXProgramName(t *testing.T) {
 	}
 	if !isDaeTCXProgramName("daed_dae0peer_ingress") {
 		t.Fatal("daed_ should count as dae family")
+	}
+	if !isDaeTCXProgramName("tproxy_dae0peer") {
+		t.Fatal("kernel ELF tproxy_* must count as dae family")
 	}
 	if isDaeTCXProgramName("cilium_tcx") {
 		t.Fatal("third-party")
