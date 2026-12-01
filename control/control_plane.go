@@ -575,7 +575,14 @@ func NewControlPlaneWithContextOptions(
 	defer func() {
 		if err != nil {
 			if constructedPlane != nil {
-				_ = constructedPlane.Close()
+				// Non-staged shared-BPF construction may already have published
+				// ActiveRoutingEpochMap + flip. Close alone would delete the
+				// still-selected LPM slot; revert first when applicable.
+				if constructedPlane.sharedBpfReload && !constructedPlane.preparedDatapathCommit {
+					_ = constructedPlane.AbandonSharedBpfReloadCandidate()
+				} else {
+					_ = constructedPlane.Close()
+				}
 			} else {
 				// Fallback cleanup if plane was not yet fully constructed.
 				for i := len(deferFuncs) - 1; i >= 0; i-- {
@@ -1165,9 +1172,10 @@ func (c *ControlPlane) ReleaseTCHooksAfterEject() error {
 // hotplug and TC ownership stay consistent with the surviving plane.
 //
 // A failed candidate built without DelayDatapathCommit may have published the
-// shared ActiveRoutingEpochMap (or detached TC via its Close). Restage+publish
-// this plane's epoch and re-activate the hook flip so kernel routing matches
-// the userspace generation that keeps serving.
+// shared ActiveRoutingEpochMap. Callers should AbandonSharedBpfReloadCandidate
+// (revert epoch/flip then Close) before revive; this path still restages and
+// republishes so kernel routing matches the userspace generation that keeps
+// serving even if abandon was skipped.
 func (c *ControlPlane) ReviveAfterFailedReload(bpf *bpfObjects) error {
 	if c == nil || c.core == nil {
 		return fmt.Errorf("nil control plane")

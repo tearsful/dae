@@ -484,6 +484,11 @@ func (w *reloadWorker) run() {
 			if err := w.c.LinkRoutingEpochPeer(newC); err != nil {
 				reloadErr := fmt.Errorf("link routing epoch peers: %w", err)
 				w.reloadManager.setReloadError(reloadErr)
+				// Non-staged construction already published epoch/flip; revert
+				// before Close so LPM delete does not race the active slot.
+				if revertErr := newC.RevertPublishedSharedBpfReloadCandidate(); revertErr != nil {
+					w.log.WithError(revertErr).Warnln("[Reload] Failed to revert published candidate after peer link error")
+				}
 				if closeErr := (&runtimeGeneration{controlPlane: newC, listener: stagedListener, cancel: newCancel}).cleanup(); closeErr != nil {
 					w.log.WithError(closeErr).Warnln("[Reload] Failed to clean up after peer link error")
 				}
@@ -501,7 +506,9 @@ func (w *reloadWorker) run() {
 			if err := newC.ActivateBpfMaintenance(); err != nil {
 				reloadErr := fmt.Errorf("activate BPF maintenance: %w", err)
 				w.reloadManager.setReloadError(reloadErr)
-				w.c.UnlinkRoutingEpochPeer(newC)
+				if revertErr := newC.RevertPublishedSharedBpfReloadCandidate(); revertErr != nil {
+					w.log.WithError(revertErr).Warnln("[Reload] Failed to revert published candidate after maintenance activate error")
+				}
 				if closeErr := (&runtimeGeneration{controlPlane: newC, listener: stagedListener, cancel: newCancel}).cleanup(); closeErr != nil {
 					w.log.WithError(closeErr).Warnln("[Reload] Failed to clean up after maintenance activate error")
 				}

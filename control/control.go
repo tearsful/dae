@@ -6,6 +6,7 @@
 package control
 
 import (
+	stderrors "errors"
 	"strconv"
 
 	"github.com/daeuniverse/dae/component/outbound"
@@ -101,6 +102,41 @@ func (c *ControlPlane) RollbackPreparedRoutingEpoch() error {
 		return c.bpfMaintenance.rollback()
 	}
 	return nil
+}
+
+// RevertPublishedSharedBpfReloadCandidate restores the predecessor's active
+// routing epoch and BPF hook flip after a non-staged shared-BPF candidate
+// published them during construction. Call before Close when abandoning that
+// candidate: Close deletes the candidate's LPM tries, and leaving
+// ActiveRoutingEpochMap pointing at that slot blackholes traffic until the
+// surviving plane republishes.
+func (c *ControlPlane) RevertPublishedSharedBpfReloadCandidate() error {
+	if c == nil {
+		return nil
+	}
+	var errs []error
+	if err := c.RollbackPreparedRoutingEpoch(); err != nil {
+		errs = append(errs, err)
+	}
+	if c.core != nil {
+		if err := c.core.rollbackCommittedBpfHookFlip(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return stderrors.Join(errs...)
+}
+
+// AbandonSharedBpfReloadCandidate reverts a published non-staged shared-BPF
+// candidate then closes it. Wing and the dae-core reload worker use this when
+// LinkRoutingEpochPeer / ActivateBpfMaintenance fails after construction.
+func (c *ControlPlane) AbandonSharedBpfReloadCandidate() error {
+	if c == nil {
+		return nil
+	}
+	return stderrors.Join(
+		c.RevertPublishedSharedBpfReloadCandidate(),
+		c.Close(),
+	)
 }
 
 //go:generate go run -mod=mod github.com/cilium/ebpf/cmd/bpf2go -cc "$BPF_CLANG" "$BPF_STRIP_FLAG" -cflags "$BPF_CFLAGS" -tags "!dae_stub_ebpf" -target "$BPF_TARGET" -type port_range -type tuples_key -type conn_state bpf kern/tproxy.c -- -I./headers
