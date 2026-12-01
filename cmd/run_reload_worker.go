@@ -477,10 +477,45 @@ func (w *reloadWorker) run() {
 			}
 		}
 
-		// Non-staged shared-BPF paths transfer ownership before the candidate
-		// can serve. The supervisor still keeps the old runtime tuple active
-		// until the candidate reports ready.
+		// Non-staged shared-BPF paths must link routing-epoch peers and move
+		// BPF maintenance ownership before the candidate can serve. Construction
+		// skips janitor activation for shared reloads for this reason.
 		if !stagedHotHandoff && !freshDatapathReload {
+			if err := w.c.LinkRoutingEpochPeer(newC); err != nil {
+				reloadErr := fmt.Errorf("link routing epoch peers: %w", err)
+				w.reloadManager.setReloadError(reloadErr)
+				if closeErr := (&runtimeGeneration{controlPlane: newC, listener: stagedListener, cancel: newCancel}).cleanup(); closeErr != nil {
+					w.log.WithError(closeErr).Warnln("[Reload] Failed to clean up after peer link error")
+				}
+				if obj != nil {
+					w.c.InjectBpf(obj)
+				}
+				if restartErr := w.c.RestartDNSListener(); restartErr != nil {
+					w.log.WithError(restartErr).Warnln("[Reload] Failed to restart previous DNS listener after peer link error")
+				}
+				w.log.WithError(reloadErr).Errorln("[Reload] Failed to link routing epoch peers; keeping current generation active")
+				w.reloadManager.failReloadAttempt(reloadErr)
+				releaseReloadTransition()
+				continue
+			}
+			if err := newC.ActivateBpfMaintenance(); err != nil {
+				reloadErr := fmt.Errorf("activate BPF maintenance: %w", err)
+				w.reloadManager.setReloadError(reloadErr)
+				w.c.UnlinkRoutingEpochPeer(newC)
+				if closeErr := (&runtimeGeneration{controlPlane: newC, listener: stagedListener, cancel: newCancel}).cleanup(); closeErr != nil {
+					w.log.WithError(closeErr).Warnln("[Reload] Failed to clean up after maintenance activate error")
+				}
+				if obj != nil {
+					w.c.InjectBpf(obj)
+				}
+				if restartErr := w.c.RestartDNSListener(); restartErr != nil {
+					w.log.WithError(restartErr).Warnln("[Reload] Failed to restart previous DNS listener after maintenance activate error")
+				}
+				w.log.WithError(reloadErr).Errorln("[Reload] Failed to activate BPF maintenance; keeping current generation active")
+				w.reloadManager.failReloadAttempt(reloadErr)
+				releaseReloadTransition()
+				continue
+			}
 			newC.InjectBpf(obj)
 		}
 

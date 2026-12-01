@@ -137,6 +137,16 @@ func (c *ControlPlane) startConnStateJanitor() {
 	}
 }
 
+// ActivateBpfMaintenance publishes this generation as the owner of the shared
+// BPF maintenance runtime. Shared-BPF reload candidates must call
+// LinkRoutingEpochPeer first so the predecessor CAS target is known.
+func (c *ControlPlane) ActivateBpfMaintenance() error {
+	if c == nil {
+		return nil
+	}
+	return c.activateBpfMaintenance()
+}
+
 func (r *bpfMaintenanceRuntime) run() {
 	interval := connStateJanitorPressureInterval
 	ticker := time.NewTicker(interval)

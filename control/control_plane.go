@@ -1062,7 +1062,13 @@ func NewControlPlaneWithContextOptions(
 			return nil, err
 		}
 		plane.bpfMaintenance = bindBpfMaintenanceRuntime(core.PeekBpf(), plane)
-		plane.startConnStateJanitor()
+		// Shared-BPF reloads share one maintenance runtime with the predecessor.
+		// Activation needs LinkRoutingEpochPeer so CAS can move ownership from
+		// the live generation; wing/dae-core non-staged callers do that after
+		// construction. Fresh datapaths activate immediately here.
+		if !sharedBpfReload {
+			plane.startConnStateJanitor()
+		}
 		plane.releaseCommittedDNSReloadState()
 		plane.markReady()
 	}
