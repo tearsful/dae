@@ -71,18 +71,20 @@ func (c *controlPlaneCore) releaseTCHookSetForNonStagedReload() error {
 		return nil
 	}
 	tcHookOwnershipMu.Lock()
-	defer tcHookOwnershipMu.Unlock()
-
 	c.tcHookMu.Lock()
 	old := c.tcHooks
 	c.tcHooks = newTCHookSet(c.log)
+	log := c.log
 	c.tcHookMu.Unlock()
+	tcHookOwnershipMu.Unlock()
 
+	// Close and orphan-purge run without ownershipMu: purge enters dae netns and
+	// must not block staged handoff / bind paths that need the same lock.
 	var closeErr error
 	if old != nil {
 		closeErr = old.close()
 	}
-	return stderrors.Join(closeErr, purgeFullyOwnedTCXOrphans(c.log))
+	return stderrors.Join(closeErr, purgeFullyOwnedTCXOrphans(log))
 }
 
 func (c *controlPlaneCore) prepareTCHookHandoff(previous *controlPlaneCore) error {

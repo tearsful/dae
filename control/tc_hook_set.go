@@ -304,6 +304,7 @@ func isTCXAttachExists(err error) bool {
 // reclaimOrphanTCXAttachment recovers from AttachTCX EEXIST by taking over or
 // clearing dae-owned orphans, then attaching again.
 func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, existErr error) (ciliumLink.Link, error) {
+	fullyOwned := fullyOwnedTCXInterface(spec.Ifname)
 	result, err := ciliumLink.QueryPrograms(ciliumLink.QueryOptions{
 		Target: spec.Ifindex,
 		Attach: spec.attachType(),
@@ -311,13 +312,10 @@ func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, exi
 	if err != nil {
 		return nil, fmt.Errorf("%w (query TCX orphans at ifindex=%d: %v)", existErr, spec.Ifindex, err)
 	}
-	if result == nil || len(result.Programs) == 0 {
-		return nil, fmt.Errorf("%w (EEXIST but QueryPrograms returned no TCX programs at ifindex=%d want=%q)", existErr, spec.Ifindex, spec.Name)
-	}
 
-	targets := selectReplaceableTCXPrograms(result.Programs, spec.Name, fullyOwnedTCXInterface(spec.Ifname))
-	if len(targets) == 0 {
-		return nil, fmt.Errorf("%w (no replaceable dae/tproxy TCX orphan at ifindex=%d attach=%v want=%q programs=%d)", existErr, spec.Ifindex, spec.attachType(), spec.Name, len(result.Programs))
+	var targets []tcxAttachedProgram
+	if result != nil {
+		targets = selectReplaceableTCXPrograms(result.Programs, spec.Name, fullyOwned)
 	}
 
 	var updateErrs []error
@@ -341,7 +339,7 @@ func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, exi
 		return oldLink, nil
 	}
 
-	// 2) Explicitly detach dae-family orphan links, then Attach fresh.
+	// 2) Explicitly detach dae-family orphan links (QueryPrograms LinkID path).
 	var detachErrs []error
 	detached := 0
 	for _, target := range targets {
@@ -361,6 +359,16 @@ func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, exi
 		}
 		_ = oldLink.Close()
 		detached++
+	}
+
+	// 2b) Kernels that omit link IDs from BPF_PROG_QUERY, or EEXIST with an
+	// empty query result on fully-owned netkit slots: walk every bpf_link.
+	if detached == 0 && (fullyOwned || len(targets) > 0) {
+		n, err := detachTCXLinksByIfindex(spec.Ifindex, fullyOwned)
+		if err != nil {
+			detachErrs = append(detachErrs, err)
+		}
+		detached += n
 	}
 	if detached > 0 {
 		attached, err := ciliumLink.AttachTCX(opts)
@@ -393,6 +401,12 @@ func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, exi
 		existErr = err
 	}
 
+	if result == nil || len(result.Programs) == 0 {
+		return nil, fmt.Errorf("%w (EEXIST but QueryPrograms returned no TCX programs at ifindex=%d want=%q update=%v detach=%v detached=%d)", existErr, spec.Ifindex, spec.Name, stderrors.Join(updateErrs...), stderrors.Join(detachErrs...), detached)
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("%w (no replaceable dae/tproxy TCX orphan at ifindex=%d attach=%v want=%q programs=%d)", existErr, spec.Ifindex, spec.attachType(), spec.Name, len(result.Programs))
+	}
 	return nil, fmt.Errorf("%w (reclaim exhausted at ifindex=%d want=%q update=%v detach=%v detached=%d)", existErr, spec.Ifindex, spec.Name, stderrors.Join(updateErrs...), stderrors.Join(detachErrs...), detached)
 }
 
@@ -470,7 +484,56 @@ func purgeTCXOrphansOnInterface(ifindex int, ifname string) error {
 			_ = oldLink.Close()
 		}
 	}
+	// Always run the iterator sweep on fully-owned interfaces: QueryPrograms
+	// may omit link IDs, and netkit leftovers can sit outside the prog query.
+	if _, err := detachTCXLinksByIfindex(ifindex, true); err != nil {
+		errs = append(errs, err)
+	}
 	return stderrors.Join(errs...)
+}
+
+// detachTCXLinksByIfindex walks every bpf_link and detaches TCX/Netkit links
+// bound to ifindex. When fullyOwned is true every such link is removed; otherwise
+// only dae-family program names are touched.
+func detachTCXLinksByIfindex(ifindex int, fullyOwned bool) (int, error) {
+	it := &ciliumLink.Iterator{}
+	defer it.Close()
+	detached := 0
+	var errs []error
+	for it.Next() {
+		info, err := it.Link.Info()
+		if err != nil {
+			continue
+		}
+		match := false
+		if tcx := info.TCX(); tcx != nil && int(tcx.Ifindex) == ifindex {
+			match = true
+		}
+		if nk := info.Netkit(); nk != nil && int(nk.Ifindex) == ifindex {
+			match = true
+		}
+		if !match {
+			continue
+		}
+		if !fullyOwned {
+			name := tcxProgramName(info.Program)
+			if name != "" && !isDaeTCXProgramName(name) {
+				continue
+			}
+		}
+		link := it.Take()
+		if err := link.Detach(); err != nil && !stderrors.Is(err, ciliumLink.ErrNotSupported) {
+			_ = link.Close()
+			errs = append(errs, fmt.Errorf("detach iterated link %d: %w", info.ID, err))
+			continue
+		}
+		_ = link.Close()
+		detached++
+	}
+	if err := it.Err(); err != nil {
+		errs = append(errs, err)
+	}
+	return detached, stderrors.Join(errs...)
 }
 
 type tcxAttachedProgram = ciliumLink.AttachedProgram
