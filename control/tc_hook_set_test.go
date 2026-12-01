@@ -725,3 +725,26 @@ func TestIsDaeTCXProgramName(t *testing.T) {
 		t.Fatal("third-party")
 	}
 }
+
+func TestFullyOwnedTCXInterface(t *testing.T) {
+	if !fullyOwnedTCXInterface(NsVethName) || !fullyOwnedTCXInterface(HostVethName) {
+		t.Fatal("dae0/dae0peer must be fully owned")
+	}
+	if fullyOwnedTCXInterface("eth0") {
+		t.Fatal("eth0 must not be treated as fully owned")
+	}
+}
+
+func TestSelectReplaceableTCXProgramsFullyOwnedSole(t *testing.T) {
+	// Without kernel Info() the name lookup returns ""; fully-owned sole slots
+	// must still be replaceable so dae0peer EEXIST can reclaim.
+	programs := []tcxAttachedProgram{{ID: 42}}
+	got := selectReplaceableTCXPrograms(programs, "daed_dae0peer_ingress", true)
+	if len(got) != 1 || got[0].ID != 42 {
+		t.Fatalf("fully-owned sole program: got %#v", got)
+	}
+	if got := selectReplaceableTCXPrograms(programs, "daed_dae0peer_ingress", false); len(got) != 1 {
+		// empty name from Info failure is still allowed for sole programs
+		t.Fatalf("sole unnamed program should be replaceable: got %#v", got)
+	}
+}

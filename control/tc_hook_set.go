@@ -206,18 +206,13 @@ func newRealTCHookBackend() tcHookBackend {
 				if err == nil || !isTCXAttachExists(err) {
 					return err
 				}
-				// A previous generation (or a failed rollback) can leave an
-				// orphaned TCX program whose fd we no longer own. Prefer
-				// replacing a dae datapath orphan (userspace label dae*/daed*
-				// or kernel ELF name tproxy_*); never clobber an unrelated
-				// third-party program when several are attached.
-				replaceID, ok := orphanedDaeTCXProgramID(spec.Ifindex, spec.attachType(), spec.Name)
-				if !ok {
-					return fmt.Errorf("%w (no replaceable dae/tproxy TCX orphan at ifindex=%d attach=%v want=%q)", err, spec.Ifindex, spec.attachType(), spec.Name)
-				}
-				retry := opts
-				retry.Anchor = ciliumLink.ReplaceProgramByID(replaceID)
-				attached, err = ciliumLink.AttachTCX(retry)
+				// Wing's non-staged reload leaves the previous HookSet's TCX
+				// link fd alive while a candidate tries to Attach again.
+				// Netkit/dae0peer often allows only one TCX program, so Head()
+				// returns EEXIST. ReplaceProgramByID still creates a *new*
+				// link and can also EEXIST while the old link owns the slot.
+				// Prefer updating or detaching the orphan link by ID first.
+				attached, err = reclaimOrphanTCXAttachment(spec, opts, err)
 				return err
 			})
 			if err != nil {
@@ -306,6 +301,135 @@ func isTCXAttachExists(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "file exists")
 }
 
+// reclaimOrphanTCXAttachment recovers from AttachTCX EEXIST by taking over or
+// clearing dae-owned orphans, then attaching again.
+func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, existErr error) (ciliumLink.Link, error) {
+	result, err := ciliumLink.QueryPrograms(ciliumLink.QueryOptions{
+		Target: spec.Ifindex,
+		Attach: spec.attachType(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w (query TCX orphans at ifindex=%d: %v)", existErr, spec.Ifindex, err)
+	}
+	if result == nil || len(result.Programs) == 0 {
+		return nil, fmt.Errorf("%w (EEXIST but QueryPrograms returned no TCX programs at ifindex=%d want=%q)", existErr, spec.Ifindex, spec.Name)
+	}
+
+	targets := selectReplaceableTCXPrograms(result.Programs, spec.Name, fullyOwnedTCXInterface(spec.Ifname))
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("%w (no replaceable dae/tproxy TCX orphan at ifindex=%d attach=%v want=%q programs=%d)", existErr, spec.Ifindex, spec.attachType(), spec.Name, len(result.Programs))
+	}
+
+	var updateErrs []error
+	// 1) Prefer bpf_link_update on an existing link fd — works even when the
+	// previous HookSet still holds another fd to the same link.
+	for _, target := range targets {
+		linkID, ok := target.LinkID()
+		if !ok || linkID == 0 {
+			continue
+		}
+		oldLink, err := ciliumLink.NewFromID(linkID)
+		if err != nil {
+			updateErrs = append(updateErrs, fmt.Errorf("link %d: %w", linkID, err))
+			continue
+		}
+		if err := oldLink.Update(spec.Program); err != nil {
+			_ = oldLink.Close()
+			updateErrs = append(updateErrs, fmt.Errorf("update link %d: %w", linkID, err))
+			continue
+		}
+		return oldLink, nil
+	}
+
+	// 2) Explicitly detach dae-family orphan links, then Attach fresh.
+	var detachErrs []error
+	detached := 0
+	for _, target := range targets {
+		linkID, ok := target.LinkID()
+		if !ok || linkID == 0 {
+			continue
+		}
+		oldLink, err := ciliumLink.NewFromID(linkID)
+		if err != nil {
+			detachErrs = append(detachErrs, fmt.Errorf("link %d: %w", linkID, err))
+			continue
+		}
+		if err := oldLink.Detach(); err != nil && !stderrors.Is(err, ciliumLink.ErrNotSupported) {
+			_ = oldLink.Close()
+			detachErrs = append(detachErrs, fmt.Errorf("detach link %d: %w", linkID, err))
+			continue
+		}
+		_ = oldLink.Close()
+		detached++
+	}
+	if detached > 0 {
+		attached, err := ciliumLink.AttachTCX(opts)
+		if err == nil {
+			return attached, nil
+		}
+		existErr = err
+	}
+
+	// 3) Last resort: ReplaceProgramByID (creates a new link over a prog id).
+	for _, target := range targets {
+		retry := opts
+		retry.Anchor = ciliumLink.ReplaceProgramByID(target.ID)
+		attached, err := ciliumLink.AttachTCX(retry)
+		if err == nil {
+			return attached, nil
+		}
+		existErr = err
+	}
+
+	return nil, fmt.Errorf("%w (reclaim exhausted at ifindex=%d want=%q update=%v detach=%v detached=%d)", existErr, spec.Ifindex, spec.Name, stderrors.Join(updateErrs...), stderrors.Join(detachErrs...), detached)
+}
+
+// fullyOwnedTCXInterface reports interfaces whose TCX slot is exclusively
+// managed by dae (dae0 / dae0peer). A sole third-party program there is still
+// safe to replace because nothing else should attach in daens.
+func fullyOwnedTCXInterface(ifname string) bool {
+	switch ifname {
+	case HostVethName, NsVethName:
+		return true
+	default:
+		return false
+	}
+}
+
+type tcxAttachedProgram = ciliumLink.AttachedProgram
+
+// selectReplaceableTCXPrograms picks programs we may update/detach/replace.
+func selectReplaceableTCXPrograms(programs []tcxAttachedProgram, wantName string, fullyOwned bool) []tcxAttachedProgram {
+	var (
+		matched []tcxAttachedProgram
+		dae     []tcxAttachedProgram
+	)
+	for _, ap := range programs {
+		name := tcxProgramName(ap.ID)
+		if tcxNameMatchesWant(name, wantName) {
+			matched = append(matched, ap)
+			continue
+		}
+		if isDaeTCXProgramName(name) {
+			dae = append(dae, ap)
+		}
+	}
+	if len(matched) > 0 {
+		return matched
+	}
+	if len(dae) > 0 {
+		return dae
+	}
+	if len(programs) == 1 {
+		sole := programs[0]
+		name := tcxProgramName(sole.ID)
+		if name == "" || isDaeTCXProgramName(name) || fullyOwned {
+			return []tcxAttachedProgram{sole}
+		}
+	}
+	return nil
+}
+
 // orphanedDaeTCXProgramID picks a replace target among programs already
 // attached at (ifindex, attach). Preference order:
 //  1. hook-identity match with wantName (see tcxNameMatchesWant)
@@ -322,30 +446,11 @@ func orphanedDaeTCXProgramID(ifindex int, attach ebpf.AttachType, wantName strin
 	if err != nil || len(result.Programs) == 0 {
 		return 0, false
 	}
-
-	var daeIDs []ebpf.ProgramID
-	for _, ap := range result.Programs {
-		name := tcxProgramName(ap.ID)
-		if tcxNameMatchesWant(name, wantName) {
-			return ap.ID, true
-		}
-		if isDaeTCXProgramName(name) {
-			daeIDs = append(daeIDs, ap.ID)
-		}
+	targets := selectReplaceableTCXPrograms(result.Programs, wantName, false)
+	if len(targets) == 0 {
+		return 0, false
 	}
-	if len(daeIDs) > 0 {
-		return daeIDs[0], true
-	}
-	// Sole attached program: only replace when unnamed (Info failed) or already
-	// dae-family. A lone third-party hook on a shared NIC must not be clobbered.
-	if len(result.Programs) == 1 {
-		sole := result.Programs[0].ID
-		name := tcxProgramName(sole)
-		if name == "" || isDaeTCXProgramName(name) {
-			return sole, true
-		}
-	}
-	return 0, false
+	return targets[0].ID, true
 }
 
 func tcxProgramName(id ebpf.ProgramID) string {

@@ -1138,6 +1138,20 @@ func (c *ControlPlane) InjectBpf(bpf *bpfObjects) {
 	c.core.InjectBpf(bpf)
 }
 
+// ReleaseTCHooksAfterEject detaches this generation's TC HookSet after BPF was
+// ejected for a non-staged reload. Wing's candidate builds a fresh HookSet and
+// would otherwise hit attach tcx link: file exists on dae0peer/netkit while the
+// previous link fd still owns the sole TCX slot. Staged dae-core handoff must
+// NOT call this — it transfers HookSet ownership instead of detaching.
+func (c *ControlPlane) ReleaseTCHooksAfterEject() error {
+	if c == nil || c.core == nil {
+		return nil
+	}
+	err := c.core.closeOwnedTCHookSet()
+	c.core.resetTCHookSetForReattach()
+	return err
+}
+
 // ReviveAfterFailedReload reinstates BPF ownership after EjectBpf when a
 // reload+rollback both failed. EjectBpf closes the InterfaceManager to avoid
 // dual-generation link races; this recreates it and rebinds LAN/WAN/dae0 so
