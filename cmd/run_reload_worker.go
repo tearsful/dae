@@ -219,6 +219,11 @@ func (w *reloadWorker) run() {
 			obj = nil
 		} else if !stagedHotHandoff {
 			obj = w.c.EjectBpf()
+			// Match wing: free the previous TCX link fds before a non-staged
+			// candidate Attach, otherwise dae0peer/netkit returns EEXIST.
+			if releaseErr := w.c.ReleaseTCHooksAfterEject(); releaseErr != nil {
+				w.log.WithError(releaseErr).Warnln("[Reload] Failed to release previous TC hooks after BPF eject")
+			}
 		}
 		var reloadBpf any
 		if obj != nil {

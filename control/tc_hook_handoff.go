@@ -62,6 +62,10 @@ func (c *controlPlaneCore) resetTCHookSetForReattach() {
 // best-effort closes the previous one. Ordering matters: if close() fails part
 // way, resetTCHookSetForReattach would previously leave the half-closed set in
 // place (isClosed still false) and Revive/reattach could not beginReplace.
+//
+// After closing the HookSet it also purges dae0/dae0peer TCX orphans that are
+// not tracked by userspace (crash leftovers, failed close). Without that step
+// the next Attach still sees file exists on netkit's sole slot.
 func (c *controlPlaneCore) releaseTCHookSetForNonStagedReload() error {
 	if c == nil {
 		return nil
@@ -74,10 +78,11 @@ func (c *controlPlaneCore) releaseTCHookSetForNonStagedReload() error {
 	c.tcHooks = newTCHookSet(c.log)
 	c.tcHookMu.Unlock()
 
-	if old == nil {
-		return nil
+	var closeErr error
+	if old != nil {
+		closeErr = old.close()
 	}
-	return old.close()
+	return stderrors.Join(closeErr, purgeFullyOwnedTCXOrphans(c.log))
 }
 
 func (c *controlPlaneCore) prepareTCHookHandoff(previous *controlPlaneCore) error {

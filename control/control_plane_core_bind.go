@@ -303,6 +303,9 @@ func (c *controlPlaneCore) setupSkPidMonitor() error {
 		return nil
 	default:
 	}
+	if c.skPidMonitorReady.Load() {
+		return nil
+	}
 	/// Set-up SrcPidMapper.
 	/// Attach programs to support pname routing.
 	// Get the first-mounted cgroupv2 path.
@@ -353,6 +356,7 @@ func (c *controlPlaneCore) setupSkPidMonitor() error {
 	for _, detachFunc := range detachFuncs {
 		c.addManagedBpfHookCleanup(detachFunc)
 	}
+	c.skPidMonitorReady.Store(true)
 	return nil
 }
 

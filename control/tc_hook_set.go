@@ -408,9 +408,76 @@ func fullyOwnedTCXInterface(ifname string) bool {
 	}
 }
 
+// purgeFullyOwnedTCXOrphans detaches dae-family TCX links on dae0/dae0peer that
+// are no longer tracked by a HookSet. Safe to call after Release closes the
+// previous set; errors are aggregated and non-fatal for the caller.
+func purgeFullyOwnedTCXOrphans(log *logrus.Logger) error {
+	ns := GetDaeNetns()
+	if ns == nil {
+		return nil
+	}
+	var errs []error
+	if dae0 := ns.Dae0(); dae0 != nil {
+		if err := purgeTCXOrphansOnInterface(dae0.Attrs().Index, HostVethName); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", HostVethName, err))
+		}
+	}
+	if peer := ns.Dae0Peer(); peer != nil {
+		ifindex := peer.Attrs().Index
+		err := ns.WithRequired("purge dae0peer TCX orphans", func() error {
+			return purgeTCXOrphansOnInterface(ifindex, NsVethName)
+		})
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 && log != nil {
+		log.WithError(stderrors.Join(errs...)).Warnln("[Reload] Failed to purge fully-owned TCX orphans after HookSet release")
+	}
+	return stderrors.Join(errs...)
+}
+
+func purgeTCXOrphansOnInterface(ifindex int, ifname string) error {
+	var errs []error
+	for _, attach := range []ebpf.AttachType{ebpf.AttachTCXIngress, ebpf.AttachTCXEgress} {
+		result, err := ciliumLink.QueryPrograms(ciliumLink.QueryOptions{
+			Target: ifindex,
+			Attach: attach,
+		})
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if result == nil || len(result.Programs) == 0 {
+			continue
+		}
+		targets := selectReplaceableTCXPrograms(result.Programs, "", true)
+		for _, target := range targets {
+			linkID, ok := target.LinkID()
+			if !ok || linkID == 0 {
+				continue
+			}
+			oldLink, err := ciliumLink.NewFromID(linkID)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("link %d on %s: %w", linkID, ifname, err))
+				continue
+			}
+			if err := oldLink.Detach(); err != nil && !stderrors.Is(err, ciliumLink.ErrNotSupported) {
+				_ = oldLink.Close()
+				errs = append(errs, fmt.Errorf("detach link %d on %s: %w", linkID, ifname, err))
+				continue
+			}
+			_ = oldLink.Close()
+		}
+	}
+	return stderrors.Join(errs...)
+}
+
 type tcxAttachedProgram = ciliumLink.AttachedProgram
 
 // selectReplaceableTCXPrograms picks programs we may update/detach/replace.
+// wantName may be empty when the caller only wants dae-family / fully-owned
+// sole-slot targets (proactive orphan purge after HookSet release).
 func selectReplaceableTCXPrograms(programs []tcxAttachedProgram, wantName string, fullyOwned bool) []tcxAttachedProgram {
 	var (
 		matched []tcxAttachedProgram
@@ -418,7 +485,7 @@ func selectReplaceableTCXPrograms(programs []tcxAttachedProgram, wantName string
 	)
 	for _, ap := range programs {
 		name := tcxProgramName(ap.ID)
-		if tcxNameMatchesWant(name, wantName) {
+		if wantName != "" && tcxNameMatchesWant(name, wantName) {
 			matched = append(matched, ap)
 			continue
 		}
