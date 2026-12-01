@@ -370,10 +370,22 @@ func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, exi
 		existErr = err
 	}
 
-	// 3) Last resort: ReplaceProgramByID (creates a new link over a prog id).
+	// 3) ReplaceProgramByID (creates a new link over a prog id).
 	for _, target := range targets {
 		retry := opts
 		retry.Anchor = ciliumLink.ReplaceProgramByID(target.ID)
+		attached, err := ciliumLink.AttachTCX(retry)
+		if err == nil {
+			return attached, nil
+		}
+		existErr = err
+	}
+
+	// 4) Head() is what triggered EEXIST; try default attach / Tail after the
+	// slot was cleared or replaced. Some netkit builds reject a second Head.
+	for _, anchor := range []ciliumLink.Anchor{nil, ciliumLink.Tail()} {
+		retry := opts
+		retry.Anchor = anchor
 		attached, err := ciliumLink.AttachTCX(retry)
 		if err == nil {
 			return attached, nil
@@ -805,13 +817,14 @@ func (s *tcHookSet) close() error {
 	if s.closed {
 		return nil
 	}
-	if err := s.applyDesiredLocked(map[tcHookKey]tcHookSpec{}); err != nil {
-		return err
-	}
+	err := s.applyDesiredLocked(map[tcHookKey]tcHookSpec{})
+	// Always abandon the set after a close attempt so Release can install a
+	// replacement HookSet even when some detach ops failed. Remaining kernel
+	// orphans are handled by reclaimOrphanTCXAttachment on the next Attach.
 	s.txn = nil
 	s.groups = make(map[tcHookGroupKey]*tcHookGroup)
 	s.closed = true
-	return nil
+	return err
 }
 
 func (s *tcHookSet) currentSpecsLocked() map[tcHookKey]tcHookSpec {

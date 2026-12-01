@@ -58,6 +58,28 @@ func (c *controlPlaneCore) resetTCHookSetForReattach() {
 	}
 }
 
+// releaseTCHookSetForNonStagedReload installs a fresh empty HookSet first, then
+// best-effort closes the previous one. Ordering matters: if close() fails part
+// way, resetTCHookSetForReattach would previously leave the half-closed set in
+// place (isClosed still false) and Revive/reattach could not beginReplace.
+func (c *controlPlaneCore) releaseTCHookSetForNonStagedReload() error {
+	if c == nil {
+		return nil
+	}
+	tcHookOwnershipMu.Lock()
+	defer tcHookOwnershipMu.Unlock()
+
+	c.tcHookMu.Lock()
+	old := c.tcHooks
+	c.tcHooks = newTCHookSet(c.log)
+	c.tcHookMu.Unlock()
+
+	if old == nil {
+		return nil
+	}
+	return old.close()
+}
+
 func (c *controlPlaneCore) prepareTCHookHandoff(previous *controlPlaneCore) error {
 	if c == nil || previous == nil || c == previous {
 		return fmt.Errorf("invalid TC HookSet handoff")

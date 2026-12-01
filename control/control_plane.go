@@ -1147,9 +1147,7 @@ func (c *ControlPlane) ReleaseTCHooksAfterEject() error {
 	if c == nil || c.core == nil {
 		return nil
 	}
-	err := c.core.closeOwnedTCHookSet()
-	c.core.resetTCHookSetForReattach()
-	return err
+	return c.core.releaseTCHookSetForNonStagedReload()
 }
 
 // ReviveAfterFailedReload reinstates BPF ownership after EjectBpf when a

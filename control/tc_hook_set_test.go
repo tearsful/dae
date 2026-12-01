@@ -7,6 +7,7 @@ package control
 
 import (
 	stderrors "errors"
+	"io"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -732,6 +733,33 @@ func TestFullyOwnedTCXInterface(t *testing.T) {
 	}
 	if fullyOwnedTCXInterface("eth0") {
 		t.Fatal("eth0 must not be treated as fully owned")
+	}
+}
+
+func TestReleaseTCHookSetForNonStagedReloadAlwaysInstallsFreshSet(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+	core := &controlPlaneCore{log: log, tcHooks: newTCHookSet(log)}
+	old := core.tcHooks
+	if err := core.releaseTCHookSetForNonStagedReload(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if core.tcHooks == nil || core.tcHooks == old {
+		t.Fatal("release must install a distinct fresh HookSet")
+	}
+	if core.tcHooks.isClosed() {
+		t.Fatal("fresh HookSet must be open for revive/reattach")
+	}
+	if !old.isClosed() {
+		t.Fatal("previous HookSet must be closed/abandoned")
+	}
+	// Second release must also succeed and keep an open set for revive.
+	prev := core.tcHooks
+	if err := core.releaseTCHookSetForNonStagedReload(); err != nil {
+		t.Fatalf("second release: %v", err)
+	}
+	if core.tcHooks == nil || core.tcHooks == prev || core.tcHooks.isClosed() {
+		t.Fatal("repeated release must leave a fresh open HookSet")
 	}
 }
 
