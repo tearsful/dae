@@ -679,3 +679,36 @@ func TestIsTCXAttachExists(t *testing.T) {
 		t.Fatal("unrelated errors must not match")
 	}
 }
+
+func TestTcxNameMatchesWant(t *testing.T) {
+	if tcxNameMatchesWant("", "dae_dae0peer_ingress") {
+		t.Fatal("empty kernel name must not match (HasPrefix(want,\"\") trap)")
+	}
+	if tcxNameMatchesWant("dae_dae0peer_in", "") {
+		t.Fatal("empty want must not match")
+	}
+	if !tcxNameMatchesWant("dae_dae0peer_ingress", "dae_dae0peer_ingress") {
+		t.Fatal("exact match")
+	}
+	if !tcxNameMatchesWant("dae_dae0peer_in", "dae_dae0peer_ingress") {
+		t.Fatal("truncated kernel name should match full want via HasPrefix(want, name)")
+	}
+	if tcxNameMatchesWant("cilium_tcx", "dae_dae0peer_ingress") {
+		t.Fatal("unrelated name must not match")
+	}
+}
+
+func TestIsDaeTCXProgramName(t *testing.T) {
+	if isDaeTCXProgramName("") {
+		t.Fatal("empty")
+	}
+	if !isDaeTCXProgramName("dae_wan_ingress_l3") {
+		t.Fatal("dae_ prefix")
+	}
+	if !isDaeTCXProgramName("daed_dae0peer_ingress") {
+		t.Fatal("daed_ should count as dae family")
+	}
+	if isDaeTCXProgramName("cilium_tcx") {
+		t.Fatal("third-party")
+	}
+}

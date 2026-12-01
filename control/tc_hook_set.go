@@ -325,11 +325,10 @@ func orphanedDaeTCXProgramID(ifindex int, attach ebpf.AttachType, wantName strin
 	var daeIDs []ebpf.ProgramID
 	for _, ap := range result.Programs {
 		name := tcxProgramName(ap.ID)
-		if wantName != "" && (name == wantName || strings.HasPrefix(wantName, name) || strings.HasPrefix(name, wantName)) {
+		if tcxNameMatchesWant(name, wantName) {
 			return ap.ID, true
 		}
-		lower := strings.ToLower(name)
-		if strings.HasPrefix(lower, "dae") || strings.HasPrefix(lower, "daed") {
+		if isDaeTCXProgramName(name) {
 			daeIDs = append(daeIDs, ap.ID)
 		}
 	}
@@ -353,6 +352,25 @@ func tcxProgramName(id ebpf.ProgramID) string {
 		return ""
 	}
 	return info.Name
+}
+
+// tcxNameMatchesWant compares a kernel program name with the desired hook name.
+// BPF names are often truncated (16 bytes incl. NUL), so prefix either way is OK.
+// An empty name must never match: HasPrefix(want, "") is true for every want.
+func tcxNameMatchesWant(name, wantName string) bool {
+	if name == "" || wantName == "" {
+		return false
+	}
+	return name == wantName || strings.HasPrefix(wantName, name) || strings.HasPrefix(name, wantName)
+}
+
+func isDaeTCXProgramName(name string) bool {
+	if name == "" {
+		return false
+	}
+	lower := strings.ToLower(name)
+	// "dae" covers both consts.AppName ("dae") and panel builds named "daed".
+	return strings.HasPrefix(lower, "dae")
 }
 
 func newTCHookSet(log *logrus.Logger) *tcHookSet {
