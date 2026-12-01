@@ -667,3 +667,15 @@ func TestOptionalClassicAttachFailureLeavesNoHook(t *testing.T) {
 		t.Fatalf("phantom classic filter was not cleaned up: deletes=%d", len(backend.classicDeletes))
 	}
 }
+
+func TestIsTCXAttachExists(t *testing.T) {
+	if isTCXAttachExists(nil) {
+		t.Fatal("nil must not look like EEXIST")
+	}
+	if !isTCXAttachExists(stderrors.New("attach tcx link: file exists")) {
+		t.Fatal("wrapped file exists must match")
+	}
+	if isTCXAttachExists(stderrors.New("permission denied")) {
+		t.Fatal("unrelated errors must not match")
+	}
+}

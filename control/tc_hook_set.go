@@ -207,17 +207,15 @@ func newRealTCHookBackend() tcHookBackend {
 					return err
 				}
 				// A previous generation (or a failed rollback) can leave an
-				// orphaned TCX program whose fd we no longer own. Replace it
-				// instead of aborting the whole reload with FATAL.
-				result, qerr := ciliumLink.QueryPrograms(ciliumLink.QueryOptions{
-					Target: spec.Ifindex,
-					Attach: spec.attachType(),
-				})
-				if qerr != nil || len(result.Programs) == 0 {
+				// orphaned TCX program whose fd we no longer own. Prefer
+				// replacing a dae/daed-named orphan; never clobber an
+				// unrelated third-party program when several are attached.
+				replaceID, ok := orphanedDaeTCXProgramID(spec.Ifindex, spec.attachType(), spec.Name)
+				if !ok {
 					return err
 				}
 				retry := opts
-				retry.Anchor = ciliumLink.ReplaceProgramByID(result.Programs[0].ID)
+				retry.Anchor = ciliumLink.ReplaceProgramByID(replaceID)
 				attached, err = ciliumLink.AttachTCX(retry)
 				return err
 			})
@@ -305,6 +303,56 @@ func isTCXAttachExists(err error) bool {
 	}
 	// cilium/ebpf wraps the syscall as "attach tcx link: file exists".
 	return strings.Contains(strings.ToLower(err.Error()), "file exists")
+}
+
+// orphanedDaeTCXProgramID picks a replace target among programs already
+// attached at (ifindex, attach). Preference order:
+//  1. exact name match with wantName (truncated BPF name ok via HasPrefix)
+//  2. any program whose name starts with "dae" / "daed"
+//  3. the sole attached program (legacy single-hook interfaces)
+//
+// If multiple non-dae programs are present, refuse so we do not replace a
+// third-party hook.
+func orphanedDaeTCXProgramID(ifindex int, attach ebpf.AttachType, wantName string) (ebpf.ProgramID, bool) {
+	result, err := ciliumLink.QueryPrograms(ciliumLink.QueryOptions{
+		Target: ifindex,
+		Attach: attach,
+	})
+	if err != nil || len(result.Programs) == 0 {
+		return 0, false
+	}
+
+	var daeIDs []ebpf.ProgramID
+	for _, ap := range result.Programs {
+		name := tcxProgramName(ap.ID)
+		if wantName != "" && (name == wantName || strings.HasPrefix(wantName, name) || strings.HasPrefix(name, wantName)) {
+			return ap.ID, true
+		}
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "dae") || strings.HasPrefix(lower, "daed") {
+			daeIDs = append(daeIDs, ap.ID)
+		}
+	}
+	if len(daeIDs) > 0 {
+		return daeIDs[0], true
+	}
+	if len(result.Programs) == 1 {
+		return result.Programs[0].ID, true
+	}
+	return 0, false
+}
+
+func tcxProgramName(id ebpf.ProgramID) string {
+	prog, err := ebpf.NewProgramFromID(id)
+	if err != nil {
+		return ""
+	}
+	defer prog.Close()
+	info, err := prog.Info()
+	if err != nil {
+		return ""
+	}
+	return info.Name
 }
 
 func newTCHookSet(log *logrus.Logger) *tcHookSet {

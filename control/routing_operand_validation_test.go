@@ -58,6 +58,7 @@ func TestRoutingRuleRejectsUnknownL4ProtoAndIPVersion(t *testing.T) {
 		{consts.Function_L4Proto, "udp+tcp"},
 		{consts.Function_IpVersion, "4"},
 		{consts.Function_IpVersion, "6"},
+		{consts.Function_IpVersion, "4+6"},
 	} {
 		if err := apply(tc.name, tc.value); err != nil {
 			t.Errorf("positive control: %v(%v) must be accepted, got %v", tc.name, tc.value, err)

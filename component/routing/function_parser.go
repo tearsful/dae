@@ -137,13 +137,20 @@ func IpVersionParserFactory(callback func(f *config_parser.Function, ipVersion c
 	return emptyKeyOnly(func(log *logrus.Logger, f *config_parser.Function, key string, paramValueGroup []string, overrideOutbound *Outbound) (err error) {
 		var ipVersion consts.IpVersionType
 		for _, v := range paramValueGroup {
-			switch v {
-			case "4":
-				ipVersion |= consts.IpVersion_4
-			case "6":
-				ipVersion |= consts.IpVersion_6
-			default:
-				return fmt.Errorf("ipversion: unknown value %v; supported values are 4 and 6", strconv.Quote(v))
+			// Mirror l4proto: accept both ipversion(4, 6) and compact ipversion(4+6).
+			for _, part := range strings.Split(v, "+") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				switch part {
+				case "4":
+					ipVersion |= consts.IpVersion_4
+				case "6":
+					ipVersion |= consts.IpVersion_6
+				default:
+					return fmt.Errorf("ipversion: unknown value %v; supported values are 4, 6, and 4+6", strconv.Quote(v))
+				}
 			}
 		}
 		if ipVersion == 0 {
