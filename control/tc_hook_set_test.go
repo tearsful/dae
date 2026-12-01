@@ -691,7 +691,10 @@ func TestTcxNameMatchesWant(t *testing.T) {
 		t.Fatal("exact match")
 	}
 	if !tcxNameMatchesWant("dae_dae0peer_in", "dae_dae0peer_ingress") {
-		t.Fatal("truncated kernel name should match full want via HasPrefix(want, name)")
+		t.Fatal("truncated kernel name (>=8) should match full want")
+	}
+	if tcxNameMatchesWant("dae", "dae_dae0peer_ingress") {
+		t.Fatal("short prefix must not match every dae_* want")
 	}
 	if tcxNameMatchesWant("cilium_tcx", "dae_dae0peer_ingress") {
 		t.Fatal("unrelated name must not match")

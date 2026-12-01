@@ -335,8 +335,14 @@ func orphanedDaeTCXProgramID(ifindex int, attach ebpf.AttachType, wantName strin
 	if len(daeIDs) > 0 {
 		return daeIDs[0], true
 	}
+	// Sole attached program: only replace when unnamed (Info failed) or already
+	// dae-family. A lone third-party hook on a shared NIC must not be clobbered.
 	if len(result.Programs) == 1 {
-		return result.Programs[0].ID, true
+		sole := result.Programs[0].ID
+		name := tcxProgramName(sole)
+		if name == "" || isDaeTCXProgramName(name) {
+			return sole, true
+		}
 	}
 	return 0, false
 }
@@ -355,13 +361,25 @@ func tcxProgramName(id ebpf.ProgramID) string {
 }
 
 // tcxNameMatchesWant compares a kernel program name with the desired hook name.
-// BPF names are often truncated (16 bytes incl. NUL), so prefix either way is OK.
-// An empty name must never match: HasPrefix(want, "") is true for every want.
+// BPF names are often truncated (16 bytes incl. NUL), so a sufficiently long
+// prefix either way still counts as the same hook. Empty names never match
+// (HasPrefix(want, "") is true for every want). Very short prefixes such as
+// "dae" are rejected so they cannot match every dae_* want.
 func tcxNameMatchesWant(name, wantName string) bool {
 	if name == "" || wantName == "" {
 		return false
 	}
-	return name == wantName || strings.HasPrefix(wantName, name) || strings.HasPrefix(name, wantName)
+	if name == wantName {
+		return true
+	}
+	const minPrefix = 8
+	if len(name) >= minPrefix && strings.HasPrefix(wantName, name) {
+		return true
+	}
+	if len(wantName) >= minPrefix && strings.HasPrefix(name, wantName) {
+		return true
+	}
+	return false
 }
 
 func isDaeTCXProgramName(name string) bool {
