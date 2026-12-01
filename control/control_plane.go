@@ -36,12 +36,12 @@ import (
 	"github.com/daeuniverse/dae/component/routing"
 	"github.com/daeuniverse/dae/config"
 	internal "github.com/daeuniverse/dae/pkg/ebpf_internal"
+	dnsmessage "github.com/miekg/dns"
+	"github.com/sirupsen/logrus"
 	"github.com/tearsful/outbound/netproxy"
 	"github.com/tearsful/outbound/pool"
 	"github.com/tearsful/outbound/protocol"
 	"github.com/tearsful/outbound/protocol/direct"
-	dnsmessage "github.com/miekg/dns"
-	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
 
@@ -1136,6 +1136,25 @@ func (c *ControlPlane) EjectBpf() *bpfObjects {
 
 func (c *ControlPlane) InjectBpf(bpf *bpfObjects) {
 	c.core.InjectBpf(bpf)
+}
+
+// ReviveAfterFailedReload reinstates BPF ownership after EjectBpf when a
+// reload+rollback both failed. EjectBpf closes the InterfaceManager to avoid
+// dual-generation link races; this recreates it and rebinds LAN/WAN/dae0 so
+// hotplug and TC ownership stay consistent with the surviving plane.
+func (c *ControlPlane) ReviveAfterFailedReload(bpf *bpfObjects) error {
+	if c == nil || c.core == nil {
+		return fmt.Errorf("nil control plane")
+	}
+	c.core.InjectBpf(bpf)
+	c.core.recreateInterfaceManagerAfterEject()
+	if err := c.commitInterfaceBindings(); err != nil {
+		return fmt.Errorf("rebind interfaces after failed reload: %w", err)
+	}
+	if err := c.RestartDNSListener(); err != nil {
+		return fmt.Errorf("restart DNS listener after failed reload: %w", err)
+	}
+	return nil
 }
 
 func (c *ControlPlane) PeekBpf() *bpfObjects {

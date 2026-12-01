@@ -596,6 +596,29 @@ func (c *controlPlaneCore) InjectBpf(bpf *bpfObjects) {
 	c.bpfOwned = true
 }
 
+// recreateInterfaceManagerAfterEject replaces the InterfaceManager closed by
+// EjectBpf and clears pattern registration so bindLan/bindWan can re-arm
+// hotplug callbacks. TC hooks stay owned by tcHooks; callers should follow
+// with commitInterfaceBindings to re-register patterns.
+func (c *controlPlaneCore) recreateInterfaceManagerAfterEject() {
+	if c == nil {
+		return
+	}
+	c.interfacePatternMu.Lock()
+	oldIfmgr := c.ifmgr
+	c.ifmgr = component.NewInterfaceManager(c.log)
+	c.registeredLanPatterns = make(map[string]struct{})
+	c.registeredWanPatterns = make(map[string]struct{})
+	newIfmgr := c.ifmgr
+	c.interfacePatternMu.Unlock()
+	if oldIfmgr != nil {
+		_ = oldIfmgr.Close()
+	}
+	if !c.addDeferFunc(newIfmgr.Close) {
+		_ = newIfmgr.Close()
+	}
+}
+
 // PeekBpf returns the current BPF objects without transferring ownership.
 // Background maintenance paths such as janitors and health checks should use
 // this accessor instead of EjectBpf to avoid disturbing reload lifecycle.
