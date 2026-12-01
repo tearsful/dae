@@ -13,6 +13,34 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+func TestResetBpfHookDetachForReattachClearsSharedHookReadyFlags(t *testing.T) {
+	log := logrus.New()
+	core := &controlPlaneCore{log: log, tcHooks: newTCHookSet(log)}
+	core.skPidMonitorReady.Store(true)
+	core.tcpSockmapOffloadReady.Store(true)
+	core.bpfHooksDetached = true
+	core.bpfHooksQuiesced = true
+	core.bpfHookDetachFuncs = []func() error{func() error { return nil }}
+
+	core.resetBpfHookDetachForReattach()
+
+	if core.skPidMonitorReady.Load() {
+		t.Fatal("skPidMonitorReady must clear so restore can re-attach cgroup links")
+	}
+	if core.tcpSockmapOffloadReady.Load() {
+		t.Fatal("tcpSockmapOffloadReady must clear so restore can re-attach offload links")
+	}
+	if core.bpfHooksDetached || core.bpfHooksQuiesced {
+		t.Fatal("detach/quiesce flags must reset for reattach")
+	}
+	if len(core.bpfHookDetachFuncs) != 0 {
+		t.Fatal("stale detach funcs must be dropped before reattach")
+	}
+	if core.tcHooks == nil || core.tcHooks.isClosed() {
+		t.Fatal("reattach requires an open HookSet")
+	}
+}
+
 func TestCommitPreparedBpfHookFlipDetachesPartialBindings(t *testing.T) {
 	core := &controlPlaneCore{log: logrus.New()}
 	plane := &ControlPlane{core: core}

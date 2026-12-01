@@ -146,9 +146,10 @@ type controlPlaneCore struct {
 	// sk_skb stream-verdict program to fast_sock (kernel passes the
 	// CVE-2025-38165 gate). tryOffloadTCPRelay consults it per relay.
 	tcpSockmapOffloadReady atomic.Bool
-	// skPidMonitorReady is set once setupSkPidMonitor attaches the cgroup
-	// programs. Revive/commitInterfaceBindings re-enter this path on the same
-	// core after ReleaseTCHooksAfterEject; re-attaching would duplicate links.
+	// skPidMonitorReady is set once this core has taken a skPidMonitor link
+	// ref (see attachSkPidMonitorLinks). Revive/commitInterfaceBindings re-enter
+	// on the same core after ReleaseTCHooksAfterEject; skip a second ref.
+	// Cross-generation reuse is handled by the bpfObjects-keyed registry.
 	skPidMonitorReady atomic.Bool
 
 	kernelVersion *internal.Version
@@ -422,6 +423,13 @@ func (c *controlPlaneCore) resetBpfHookDetachForReattach() {
 	c.bpfHooksDetached = false
 	c.bpfHooksQuiesced = false
 	c.bpfHookMu.Unlock()
+	// RestoreDatapathForReloadRollback runs after DetachBpfHooks already
+	// released refcounted cgroup/tcp-offload links. Clear the ready flags so
+	// commitInterfaceBindings can attach (or take a fresh registry ref) again;
+	// leaving them set would permanently skip pname routing / offload on the
+	// restored generation.
+	c.skPidMonitorReady.Store(false)
+	c.tcpSockmapOffloadReady.Store(false)
 
 	c.interfacePatternMu.Lock()
 	oldIfmgr := c.ifmgr

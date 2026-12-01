@@ -328,46 +328,42 @@ func (c *controlPlaneCore) setupSkPidMonitor() error {
 		{Name: "sendmsg4", Prog: bpf.TproxyWanCgSendmsg4, Attach: ebpf.AttachCGroupUDP4Sendmsg},
 		{Name: "sendmsg6", Prog: bpf.TproxyWanCgSendmsg6, Attach: ebpf.AttachCGroupUDP6Sendmsg},
 	}
-	attachedLinks := make([]cgroupAttachment, 0, len(cgProgs))
-	detachFuncs := make([]func() error, 0, len(cgProgs))
-	for _, prog := range cgProgs {
-		attached, err := attachCgroupFunc(ciliumLink.CgroupOptions{
-			Path:    cgroupPath,
-			Attach:  prog.Attach,
-			Program: prog.Prog,
-		})
-		if err != nil {
-			for i := len(attachedLinks) - 1; i >= 0; i-- {
-				_ = attachedLinks[i].Close()
+	_, err = attachSkPidMonitorLinks(bpf, func() ([]skPidMonitorLink, error) {
+		attached := make([]skPidMonitorLink, 0, len(cgProgs))
+		for _, prog := range cgProgs {
+			link, attachErr := attachCgroupFunc(ciliumLink.CgroupOptions{
+				Path:    cgroupPath,
+				Attach:  prog.Attach,
+				Program: prog.Prog,
+			})
+			if attachErr != nil {
+				for i := len(attached) - 1; i >= 0; i-- {
+					_ = attached[i].link.Close()
+				}
+				return nil, fmt.Errorf("AttachCgroup: %v: %w", prog.Prog.String(), attachErr)
 			}
-			return fmt.Errorf("AttachCgroup: %v: %w", prog.Prog.String(), err)
+			attached = append(attached, skPidMonitorLink{name: prog.Name, link: link})
 		}
-		attachedLinks = append(attachedLinks, attached)
-		attachedLink := attached
-		progName := prog.Name
-		detachFunc := func() error {
-			if err := attachedLink.Close(); err != nil {
-				return fmt.Errorf("cgroup %s detach: %w", progName, err)
-			}
-			return nil
-		}
-		detachFuncs = append(detachFuncs, detachFunc)
+		return attached, nil
+	})
+	if err != nil {
+		return err
 	}
-	for _, detachFunc := range detachFuncs {
-		c.addManagedBpfHookCleanup(detachFunc)
-	}
+	// Refcounted by *bpfObjects: old+new generations both release on Close;
+	// links stay attached across non-staged reload until the last ref drops.
+	c.addManagedBpfHookCleanup(func() error {
+		return releaseSkPidMonitorLinks(bpf)
+	})
 	c.skPidMonitorReady.Store(true)
 	return nil
 }
 
 func (c *controlPlaneCore) setupTCPRelayOffload() error {
-	// Idempotent: reload/rollback paths re-enter commitInterfaceBindings with
-	// the same loaded program objects, and resetBpfHookDetachForReattach does
-	// not close the links attached by a previous pass. Re-attaching the fentry
-	// link while the first one is alive is rejected by the kernel with EBUSY
-	// ("prog already linked", kernel/bpf/trampoline.c
-	// __bpf_trampoline_link_prog), which surfaced as a spurious
-	// "TCP relay eBPF offload disabled" on rollback.
+	// Idempotent on the same core while links remain alive (Revive /
+	// commitInterfaceBindings re-entry). resetBpfHookDetachForReattach clears
+	// this flag after DetachBpfHooks so a full datapath restore can attach
+	// again; without that, re-attaching an already-linked fentry is rejected
+	// with EBUSY ("prog already linked") and offload stays spuriously disabled.
 	if c.tcpSockmapOffloadReady.Load() {
 		return nil
 	}

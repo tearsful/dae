@@ -754,6 +754,71 @@ func TestShouldDetachIteratedTCX(t *testing.T) {
 	}
 }
 
+func TestTCHookSetCloseDetachesAllEntriesDespitePartialFailure(t *testing.T) {
+	backend := &fakeTCHookBackend{}
+	set := newTCHookSetWithBackend(logrus.New(), backend.moduleBackend())
+	first := new(ebpf.Program)
+	second := new(ebpf.Program)
+
+	if err := set.beginReplace(); err != nil {
+		t.Fatal(err)
+	}
+	if err := set.stage(testTCHookSpec(1, first)); err != nil {
+		t.Fatal(err)
+	}
+	if err := set.stage(testTCHookSpec(2, second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := set.commit(); err != nil {
+		t.Fatal(err)
+	}
+	set.finalize()
+
+	backend.closeErr = stderrors.New("injected first close failure")
+	err := set.close()
+	if err == nil {
+		t.Fatal("expected close to surface the injected detach failure")
+	}
+	if !set.isClosed() {
+		t.Fatal("HookSet must be abandoned/closed even when a detach fails")
+	}
+	if backend.closed != 2 {
+		t.Fatalf("close must attempt every TCX detach; closed=%d want 2", backend.closed)
+	}
+	for i, att := range backend.attachments {
+		if !att.hook.closed {
+			t.Fatalf("attachment %d was not closed", i)
+		}
+	}
+}
+
+func TestHasPreparedTCHookHandoffGatesOrphanPurge(t *testing.T) {
+	core := &controlPlaneCore{log: logrus.New(), tcHooks: newTCHookSet(logrus.New())}
+	if core.hasPreparedTCHookHandoff() {
+		t.Fatal("fresh core must not report prepared handoff")
+	}
+	previous := &controlPlaneCore{log: logrus.New(), tcHooks: newTCHookSet(logrus.New())}
+	if err := previous.beginTCHookReplace(); err != nil {
+		t.Fatal(err)
+	}
+	_ = previous.stageTCHook(testTCHookSpec(1, new(ebpf.Program)))
+	if err := previous.commitTCHookReplace(); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.prepareTCHookHandoff(previous); err != nil {
+		t.Fatal(err)
+	}
+	if !core.hasPreparedTCHookHandoff() {
+		t.Fatal("prepared handoff must gate dae0peer orphan purge")
+	}
+	if err := core.clearPreparedTCHookHandoff(); err != nil {
+		t.Fatal(err)
+	}
+	if core.hasPreparedTCHookHandoff() {
+		t.Fatal("cleared handoff must allow orphan purge again")
+	}
+}
+
 func TestReleaseTCHookSetForNonStagedReloadAlwaysInstallsFreshSet(t *testing.T) {
 	log := logrus.New()
 	log.SetOutput(io.Discard)

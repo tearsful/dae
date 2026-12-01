@@ -30,6 +30,19 @@ func (c *controlPlaneCore) ownedTCHookSet() *tcHookSet {
 	return set
 }
 
+// hasPreparedTCHookHandoff reports whether this core is mid staged HookSet
+// handoff. In that state dae0/dae0peer links are still owned by the borrowed
+// active HookSet and must not be swept as "orphans".
+func (c *controlPlaneCore) hasPreparedTCHookHandoff() bool {
+	if c == nil {
+		return false
+	}
+	c.tcHookMu.Lock()
+	prepared := c.preparedTCHooks != nil
+	c.tcHookMu.Unlock()
+	return prepared
+}
+
 func (c *controlPlaneCore) closeOwnedTCHookSet() error {
 	if c == nil {
 		return nil

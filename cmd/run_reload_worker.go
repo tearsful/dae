@@ -397,6 +397,14 @@ func (w *reloadWorker) run() {
 			}).Errorln("[Reload] Failed to reload; try to roll back configuration")
 			cancel()
 
+			// Match wing: candidate Close/abort may leave dae0peer orphans;
+			// re-purge before rollback build or revive rebind.
+			if obj != nil && !stagedHotHandoff && !freshDatapathReload {
+				if releaseErr := w.c.ReleaseTCHooksAfterEject(); releaseErr != nil {
+					w.log.WithError(releaseErr).Warnln("[Reload] Failed to re-purge TC orphans before rollback")
+				}
+			}
+
 			// Load last config back.
 			if freshDatapathReload {
 				w.log.Warnln("[Reload] BPF objects already replaced; attempting rollback with fresh eBPF objects")
@@ -413,6 +421,9 @@ func (w *reloadWorker) run() {
 				// crash-loops the daemon. Reinstate the previous plane when we
 				// still hold the shared BPF object.
 				if obj != nil && !stagedHotHandoff && !freshDatapathReload {
+					if releaseErr := w.c.ReleaseTCHooksAfterEject(); releaseErr != nil {
+						w.log.WithError(releaseErr).Warnln("[Reload] Failed to re-purge TC orphans before revive")
+					}
 					if reviveErr := w.c.ReviveAfterFailedReload(obj); reviveErr != nil {
 						w.log.WithFields(logrus.Fields{
 							"err":        err,

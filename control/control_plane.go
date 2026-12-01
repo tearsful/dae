@@ -1018,12 +1018,15 @@ func NewControlPlaneWithContextOptions(
 			return nil, err
 		}
 		if !buildOpts.DelayDNSListenerStart {
+			// Hard-fail: a soft log-and-continue let reload candidates report
+			// success without a working local DNS (e.g. bind EADDRINUSE while
+			// the previous generation still held the port). Callers that need
+			// deferred bind set DelayDNSListenerStart instead.
 			if err = plane.dnsListener.Start(); err != nil {
-				log.Errorf("Failed to start DNS listener: %v", err)
-			} else {
-				log.Infof("DNS listener started on %s", dnsConfig.Bind)
-				plane.registerDNSListenerStop()
+				return nil, fmt.Errorf("start DNS listener on %s: %w", dnsConfig.Bind, err)
 			}
+			log.Infof("DNS listener started on %s", dnsConfig.Bind)
+			plane.registerDNSListenerStop()
 		}
 	}
 
@@ -1165,20 +1168,25 @@ func (c *ControlPlane) ReviveAfterFailedReload(bpf *bpfObjects) error {
 	}
 	c.core.InjectBpf(bpf)
 	c.core.recreateInterfaceManagerAfterEject()
+	var errs []error
 	if err := c.commitInterfaceBindings(); err != nil {
-		return fmt.Errorf("rebind interfaces after failed reload: %w", err)
+		errs = append(errs, fmt.Errorf("rebind interfaces after failed reload: %w", err))
+	} else {
+		if err := c.core.StageRoutingEpoch(); err != nil {
+			errs = append(errs, fmt.Errorf("restage routing epoch after failed reload: %w", err))
+		} else if err := c.publishRoutingEpoch(); err != nil {
+			errs = append(errs, fmt.Errorf("republish routing epoch after failed reload: %w", err))
+		} else {
+			c.core.activateBpfHookFlip()
+		}
 	}
-	if err := c.core.StageRoutingEpoch(); err != nil {
-		return fmt.Errorf("restage routing epoch after failed reload: %w", err)
-	}
-	if err := c.publishRoutingEpoch(); err != nil {
-		return fmt.Errorf("republish routing epoch after failed reload: %w", err)
-	}
-	c.core.activateBpfHookFlip()
+	// Always try to bring DNS back: wing/dae-core stop the listener before
+	// building a candidate, so a mid-revive TC failure must not leave local
+	// DNS down while the panel keep-alive path continues.
 	if err := c.RestartDNSListener(); err != nil {
-		return fmt.Errorf("restart DNS listener after failed reload: %w", err)
+		errs = append(errs, fmt.Errorf("restart DNS listener after failed reload: %w", err))
 	}
-	return nil
+	return stderrors.Join(errs...)
 }
 
 func (c *ControlPlane) PeekBpf() *bpfObjects {

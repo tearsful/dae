@@ -448,7 +448,7 @@ func purgeFullyOwnedTCXOrphans(log *logrus.Logger) error {
 		}
 	}
 	if len(errs) > 0 && log != nil {
-		log.WithError(stderrors.Join(errs...)).Warnln("[Reload] Failed to purge fully-owned TCX orphans after HookSet release")
+		log.WithError(stderrors.Join(errs...)).Warnln("Failed to purge fully-owned TCX orphans on dae0/dae0peer")
 	}
 	return stderrors.Join(errs...)
 }
@@ -958,14 +958,26 @@ func (s *tcHookSet) close() error {
 	if s.closed {
 		return nil
 	}
-	err := s.applyDesiredLocked(map[tcHookKey]tcHookSpec{})
-	// Always abandon the set after a close attempt so Release can install a
-	// replacement HookSet even when some detach ops failed. Remaining kernel
-	// orphans are handled by reclaimOrphanTCXAttachment on the next Attach.
+	// Detach every entry individually. applyDesiredLocked deletes an entry from
+	// the model even when detach fails, then returns — a later wipe of groups
+	// would drop the remaining live link fds without Close, leaving dae0peer
+	// sole-slot orphans until GC finalizers (or forever). Attempt every detach
+	// first, then abandon the set so Release can install a fresh HookSet.
+	var errs []error
+	for _, group := range s.groups {
+		for _, entry := range group.entries {
+			if entry == nil {
+				continue
+			}
+			if err := s.detachLocked(group, entry); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	s.txn = nil
 	s.groups = make(map[tcHookGroupKey]*tcHookGroup)
 	s.closed = true
-	return err
+	return stderrors.Join(errs...)
 }
 
 func (s *tcHookSet) currentSpecsLocked() map[tcHookKey]tcHookSpec {

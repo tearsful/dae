@@ -169,6 +169,18 @@ func (c *ControlPlane) commitInterfaceBindings() (err error) {
 		}
 	}
 
+	// Proactive dae0/dae0peer orphan sweep before netkit TCX attach. Cold
+	// start and Revive never go through ReleaseTCHooksAfterEject; EEXIST
+	// reclaim remains the backup if anything races past this purge.
+	//
+	// Skip during staged HookSet handoff: the borrowed active set still owns
+	// live dae0peer links; sweeping them would detach the datapath out from
+	// under the HookSet and race the subsequent commit.
+	if !c.core.hasPreparedTCHookHandoff() {
+		if purgeErr := purgeFullyOwnedTCXOrphans(c.log); purgeErr != nil {
+			c.log.WithError(purgeErr).Warnln("Failed to purge dae0/dae0peer TCX orphans before bindDaens")
+		}
+	}
 	if err := c.core.bindDaens(); err != nil {
 		return fmt.Errorf("bindDaens: %w", err)
 	}

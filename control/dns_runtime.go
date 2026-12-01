@@ -96,9 +96,10 @@ func (r *controlPlaneDNSRuntime) restartDNSListener(deferFuncs *[]func() error, 
 	if r == nil || r.dnsListener == nil {
 		return nil
 	}
-	// Wing's keep-alive path never stops DNS before EjectBpf; treating
-	// "already started" as success keeps ReviveAfterFailedReload from failing
-	// after a successful BPF/ifmgr restore.
+	// ReviveAfterFailedReload and listener-prep rollback both call this after
+	// StopDNSListener (wing now stops DNS before candidate build, matching
+	// dae-core). "Already started" remains success for older keep-alive paths
+	// that re-enter without an intervening stop.
 	if r.dnsListener.IsStarted() {
 		r.registerListenerStop(deferFuncs, stop)
 		return nil
