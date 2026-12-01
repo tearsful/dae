@@ -173,7 +173,10 @@ func (c *ControlPlane) bpfMaintenancePredecessor() (*ControlPlane, error) {
 	previous := c.routingEpochPeer
 	c.routingEpochPeerMu.RUnlock()
 	if previous == nil {
-		return nil, fmt.Errorf("shared BPF maintenance activation has no routing epoch peer")
+		// Non-staged callers LinkRoutingEpochPeer before Activate. A missing
+		// peer is still OK for Revive/recovery: activate(nil) only succeeds
+		// when runtime.active is already empty or this target.
+		return nil, nil
 	}
 	if previous.bpfMaintenance == nil || previous.bpfMaintenance.runtime != c.bpfMaintenance.runtime {
 		return nil, fmt.Errorf("shared BPF maintenance activation does not share its peer runtime")
@@ -229,7 +232,13 @@ func (b *bpfMaintenanceBinding) activate(previous *ControlPlane) error {
 		return nil
 	}
 	if !b.runtime.active.CompareAndSwap(previous, b.target) {
-		return fmt.Errorf("BPF maintenance target changed during activation")
+		// Non-staged wing reload used to activate during construction (and
+		// fail without a peer) then still Close the predecessor, which CAS'd
+		// active back to nil. Allow taking ownership from that empty state
+		// when handing off from a known peer.
+		if previous == nil || !b.runtime.active.CompareAndSwap(nil, b.target) {
+			return fmt.Errorf("BPF maintenance target changed during activation")
+		}
 	}
 	b.previous.Store(previous)
 	b.activated.Store(true)

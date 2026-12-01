@@ -231,6 +231,34 @@ func TestBpfMaintenanceRuntimeRejectsStaleActivation(t *testing.T) {
 	}
 }
 
+func TestBpfMaintenanceActivateFromNilAfterPredecessorClose(t *testing.T) {
+	resetBpfMaintenanceRegistryForTest(t)
+	defer resetBpfMaintenanceRegistryForTest(t)
+
+	bpf := &bpfObjects{}
+	previous := &ControlPlane{}
+	candidate := &ControlPlane{sharedBpfReload: true}
+	previous.bpfMaintenance = bindBpfMaintenanceRuntime(bpf, previous)
+	candidate.bpfMaintenance = bindBpfMaintenanceRuntime(bpf, candidate)
+	candidate.routingEpochPeer = previous
+
+	if err := previous.bpfMaintenance.activate(nil); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the old non-staged bug: predecessor Close clears active before
+	// the successor activates.
+	previous.bpfMaintenance.deactivate()
+	if got := candidate.bpfMaintenance.runtime.active.Load(); got != nil {
+		t.Fatalf("active after deactivate = %p, want nil", got)
+	}
+	if err := candidate.activateBpfMaintenance(); err != nil {
+		t.Fatalf("activate from nil after peer deactivate: %v", err)
+	}
+	if got := candidate.bpfMaintenance.runtime.active.Load(); got != candidate {
+		t.Fatalf("active = %p, want candidate %p", got, candidate)
+	}
+}
+
 func TestStopBpfMaintenanceRuntimeJoinsActors(t *testing.T) {
 	resetBpfMaintenanceRegistryForTest(t)
 	defer resetBpfMaintenanceRegistryForTest(t)

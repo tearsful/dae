@@ -1192,6 +1192,11 @@ func (c *ControlPlane) ReviveAfterFailedReload(bpf *bpfObjects) error {
 	if err := c.RestartDNSListener(); err != nil {
 		errs = append(errs, fmt.Errorf("restart DNS listener after failed reload: %w", err))
 	}
+	// Reclaim maintenance ownership if a prior failed shared reload cleared
+	// runtime.active while this plane kept serving.
+	if err := c.ActivateBpfMaintenance(); err != nil {
+		errs = append(errs, fmt.Errorf("reactivate BPF maintenance after failed reload: %w", err))
+	}
 	return stderrors.Join(errs...)
 }
 
