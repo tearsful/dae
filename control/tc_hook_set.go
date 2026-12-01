@@ -363,7 +363,9 @@ func reclaimOrphanTCXAttachment(spec tcHookSpec, opts ciliumLink.TCXOptions, exi
 
 	// 2b) Kernels that omit link IDs from BPF_PROG_QUERY, or EEXIST with an
 	// empty query result on fully-owned netkit slots: walk every bpf_link.
-	if detached == 0 && (fullyOwned || len(targets) > 0) {
+	// Always sweep for fully-owned ifaces even if Query detach already ran —
+	// some orphans are invisible to BPF_PROG_QUERY.
+	if fullyOwned || (detached == 0 && len(targets) > 0) {
 		n, err := detachTCXLinksByIfindex(spec.Ifindex, fullyOwned)
 		if err != nil {
 			detachErrs = append(detachErrs, err)
@@ -493,8 +495,10 @@ func purgeTCXOrphansOnInterface(ifindex int, ifname string) error {
 }
 
 // detachTCXLinksByIfindex walks every bpf_link and detaches TCX/Netkit links
-// bound to ifindex. When fullyOwned is true every such link is removed; otherwise
-// only dae-family program names are touched.
+// whose ifindex matches. The iterator is process-global while ifindex is only
+// unique inside a netns, so we never detach a named third-party program on a
+// coincidental ifindex collision. fullyOwned only permits unnamed (Info failed)
+// programs; named links must still look like dae/tproxy.
 func detachTCXLinksByIfindex(ifindex int, fullyOwned bool) (int, error) {
 	it := &ciliumLink.Iterator{}
 	defer it.Close()
@@ -515,11 +519,8 @@ func detachTCXLinksByIfindex(ifindex int, fullyOwned bool) (int, error) {
 		if !match {
 			continue
 		}
-		if !fullyOwned {
-			name := tcxProgramName(info.Program)
-			if name != "" && !isDaeTCXProgramName(name) {
-				continue
-			}
+		if !shouldDetachIteratedTCX(tcxProgramName(info.Program), fullyOwned) {
+			continue
 		}
 		link := it.Take()
 		if err := link.Detach(); err != nil && !stderrors.Is(err, ciliumLink.ErrNotSupported) {
@@ -534,6 +535,16 @@ func detachTCXLinksByIfindex(ifindex int, fullyOwned bool) (int, error) {
 		errs = append(errs, err)
 	}
 	return detached, stderrors.Join(errs...)
+}
+
+// shouldDetachIteratedTCX decides whether a system-wide link iterator hit is
+// safe to remove. ifindex alone is not netns-unique, so named third-party
+// programs are never removed via the iterator path.
+func shouldDetachIteratedTCX(name string, fullyOwned bool) bool {
+	if isDaeTCXProgramName(name) {
+		return true
+	}
+	return name == "" && fullyOwned
 }
 
 type tcxAttachedProgram = ciliumLink.AttachedProgram

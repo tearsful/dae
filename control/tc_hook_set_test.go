@@ -736,6 +736,24 @@ func TestFullyOwnedTCXInterface(t *testing.T) {
 	}
 }
 
+func TestShouldDetachIteratedTCX(t *testing.T) {
+	if !shouldDetachIteratedTCX("tproxy_dae0peer", false) {
+		t.Fatal("tproxy_* must detach even when not fullyOwned")
+	}
+	if !shouldDetachIteratedTCX("daed_dae0peer_ingress", true) {
+		t.Fatal("daed_* must detach")
+	}
+	if shouldDetachIteratedTCX("cilium_tcx", true) {
+		t.Fatal("named third-party must never detach via iterator (ifindex≠netns-unique)")
+	}
+	if shouldDetachIteratedTCX("", false) {
+		t.Fatal("unnamed on shared NIC must not detach")
+	}
+	if !shouldDetachIteratedTCX("", true) {
+		t.Fatal("unnamed on fully-owned dae0/dae0peer may detach")
+	}
+}
+
 func TestReleaseTCHookSetForNonStagedReloadAlwaysInstallsFreshSet(t *testing.T) {
 	log := logrus.New()
 	log.SetOutput(io.Discard)
