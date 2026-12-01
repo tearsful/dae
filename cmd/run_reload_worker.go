@@ -403,12 +403,31 @@ func (w *reloadWorker) run() {
 			err = attachPreparedSessionManager(newC, w.processSessions, err)
 			err = wrapReloadTimeoutError("rollback control plane", err, reloadPrepareTimeout)
 			if err != nil {
+				cancel()
+				// Match wing keep-alive: do not Fatalln after EjectBpf — that
+				// crash-loops the daemon. Reinstate the previous plane when we
+				// still hold the shared BPF object.
+				if obj != nil && !stagedHotHandoff && !freshDatapathReload {
+					if reviveErr := w.c.ReviveAfterFailedReload(obj); reviveErr != nil {
+						w.log.WithFields(logrus.Fields{
+							"err":        err,
+							"revive_err": reviveErr,
+						}).Errorln("[Reload] Failed to roll back; also failed to fully revive previous plane")
+					} else {
+						w.log.WithFields(logrus.Fields{
+							"err": err,
+						}).Errorln("[Reload] Failed to roll back; keeping previous control plane")
+					}
+					w.reloadManager.setReloadError(fmt.Errorf("reload failed and rollback failed: %w", err))
+					w.reloadManager.failReloadAttempt(err)
+					releaseReloadTransition()
+					continue
+				}
 				_ = sdnotify.Stopping()
 				if obj != nil && !stagedHotHandoff {
 					_ = obj.Close()
 				}
 				_ = w.c.Close()
-				cancel()
 				w.log.WithFields(logrus.Fields{
 					"err": err,
 				}).Fatalln("[Reload] Failed to roll back configuration")

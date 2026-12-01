@@ -51,6 +51,31 @@ func TestDNSListenerImmediateStop(t *testing.T) {
 	}
 }
 
+func TestDNSListenerIsStartedAndRestartIdempotent(t *testing.T) {
+	listener, err := NewDNSListener(newDNSListenerTestLogger(), "127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatalf("NewDNSListener: %v", err)
+	}
+	if listener.IsStarted() {
+		t.Fatal("IsStarted before Start")
+	}
+	if err = listener.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = listener.Stop() }()
+	if !listener.IsStarted() {
+		t.Fatal("IsStarted after Start")
+	}
+
+	runtime := &controlPlaneDNSRuntime{dnsListener: listener}
+	if err = runtime.restartDNSListener(nil, nil); err != nil {
+		t.Fatalf("restartDNSListener while already started: %v", err)
+	}
+	if !listener.IsStarted() {
+		t.Fatal("restart must leave an already-started listener running")
+	}
+}
+
 func TestDNSListenerTCPBindFailureRollsBackUDP(t *testing.T) {
 	tcpBlocker, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -144,6 +144,17 @@ func (d *DNSListener) activateServer(server *dnsmessage.Server, network string) 
 	}
 }
 
+// IsStarted reports whether any DNS transport is already serving. Restart paths
+// that never stopped the listener (wing keep-alive) use this to stay idempotent.
+func (d *DNSListener) IsStarted() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.udpServer != nil || d.tcpServer != nil
+}
+
 // Start starts the DNS listener
 func (d *DNSListener) Start() error {
 	d.mu.Lock()

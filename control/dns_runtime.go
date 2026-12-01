@@ -96,6 +96,13 @@ func (r *controlPlaneDNSRuntime) restartDNSListener(deferFuncs *[]func() error, 
 	if r == nil || r.dnsListener == nil {
 		return nil
 	}
+	// Wing's keep-alive path never stops DNS before EjectBpf; treating
+	// "already started" as success keeps ReviveAfterFailedReload from failing
+	// after a successful BPF/ifmgr restore.
+	if r.dnsListener.IsStarted() {
+		r.registerListenerStop(deferFuncs, stop)
+		return nil
+	}
 	if err := r.dnsListener.Start(); err != nil {
 		return err
 	}

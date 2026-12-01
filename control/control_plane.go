@@ -1142,6 +1142,11 @@ func (c *ControlPlane) InjectBpf(bpf *bpfObjects) {
 // reload+rollback both failed. EjectBpf closes the InterfaceManager to avoid
 // dual-generation link races; this recreates it and rebinds LAN/WAN/dae0 so
 // hotplug and TC ownership stay consistent with the surviving plane.
+//
+// A failed candidate built without DelayDatapathCommit may have published the
+// shared ActiveRoutingEpochMap (or detached TC via its Close). Restage+publish
+// this plane's epoch and re-activate the hook flip so kernel routing matches
+// the userspace generation that keeps serving.
 func (c *ControlPlane) ReviveAfterFailedReload(bpf *bpfObjects) error {
 	if c == nil || c.core == nil {
 		return fmt.Errorf("nil control plane")
@@ -1151,6 +1156,13 @@ func (c *ControlPlane) ReviveAfterFailedReload(bpf *bpfObjects) error {
 	if err := c.commitInterfaceBindings(); err != nil {
 		return fmt.Errorf("rebind interfaces after failed reload: %w", err)
 	}
+	if err := c.core.StageRoutingEpoch(); err != nil {
+		return fmt.Errorf("restage routing epoch after failed reload: %w", err)
+	}
+	if err := c.publishRoutingEpoch(); err != nil {
+		return fmt.Errorf("republish routing epoch after failed reload: %w", err)
+	}
+	c.core.activateBpfHookFlip()
 	if err := c.RestartDNSListener(); err != nil {
 		return fmt.Errorf("restart DNS listener after failed reload: %w", err)
 	}
