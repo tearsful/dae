@@ -51,9 +51,13 @@ func (ln *LatenciesN) AppendLatencyAt(l time.Duration, at time.Time) {
 	if len(ln.latencies) >= ln.N {
 		ln.SumNLatencies -= ln.latencies[ln.head]
 		ln.latencies[ln.head] = l
-		if len(ln.times) == len(ln.latencies) {
-			ln.times[ln.head] = at
+		// Keep times index-aligned even if a legacy snapshot left them desynced.
+		if len(ln.times) != len(ln.latencies) {
+			aligned := make([]time.Time, len(ln.latencies))
+			copy(aligned, ln.times)
+			ln.times = aligned
 		}
+		ln.times[ln.head] = at
 		ln.head = (ln.head + 1) % ln.N
 	} else {
 		ln.latencies = append(ln.latencies, l)
