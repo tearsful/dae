@@ -42,6 +42,27 @@ func TestOrderedLatencySamplesPartial(t *testing.T) {
 	}
 }
 
+func TestOrderedLatencySamplesWithTimesRing(t *testing.T) {
+	base := time.Date(2026, 12, 3, 10, 27, 19, 0, time.Local)
+	ln := dialer.NewLatenciesN(3)
+	ln.AppendLatencyAt(10*time.Millisecond, base)
+	ln.AppendLatencyAt(20*time.Millisecond, base.Add(5*time.Minute))
+	ln.AppendLatencyAt(30*time.Millisecond, base.Add(10*time.Minute))
+	ln.AppendLatencyAt(40*time.Millisecond, base.Add(15*time.Minute))
+
+	got, gotAt := orderedLatencySamplesWithTimes(ln.Snapshot())
+	wantMs := []time.Duration{20 * time.Millisecond, 30 * time.Millisecond, 40 * time.Millisecond}
+	wantAt := []time.Time{base.Add(5 * time.Minute), base.Add(10 * time.Minute), base.Add(15 * time.Minute)}
+	if len(got) != 3 || len(gotAt) != 3 {
+		t.Fatalf("len got=%d at=%d, want 3/3", len(got), len(gotAt))
+	}
+	for i := range wantMs {
+		if got[i] != wantMs[i] || !gotAt[i].Equal(wantAt[i]) {
+			t.Fatalf("got[%d]=%v@%v, want %v@%v", i, got[i], gotAt[i], wantMs[i], wantAt[i])
+		}
+	}
+}
+
 func TestPreferNodeLatencySnapshotAliveWins(t *testing.T) {
 	ms := int32(999)
 	dead := NodeLatencySnapshot{Alive: false, LatencyMs: &ms}

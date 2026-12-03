@@ -21,6 +21,8 @@ type NodeLatencySnapshot struct {
 	CheckedAt time.Time
 	// RecentMs is chronological TCP probe samples (oldest → newest), up to 10.
 	RecentMs []int32
+	// RecentAt parallels RecentMs with each sample's probe time (zero if unknown).
+	RecentAt []time.Time
 }
 
 // TriggerLatencyChecks asks dialers to refresh their TCP latency samples.
@@ -188,27 +190,44 @@ func attachRecentMs(d *dialer.Dialer, networkType *dialer.NetworkType, snapshot 
 	if d == nil || snapshot == nil || networkType == nil {
 		return
 	}
-	ordered := orderedLatencySamples(d.MustGetLatencies10(networkType).Snapshot())
+	ordered, orderedAt := orderedLatencySamplesWithTimes(d.MustGetLatencies10(networkType).Snapshot())
 	if len(ordered) == 0 {
 		return
 	}
 	snapshot.RecentMs = make([]int32, 0, len(ordered))
-	for _, sample := range ordered {
+	snapshot.RecentAt = make([]time.Time, 0, len(ordered))
+	for i, sample := range ordered {
 		snapshot.RecentMs = append(snapshot.RecentMs, int32(sample.Milliseconds()))
+		var at time.Time
+		if i < len(orderedAt) {
+			at = orderedAt[i]
+		}
+		snapshot.RecentAt = append(snapshot.RecentAt, at)
 	}
 }
 
 func orderedLatencySamples(snap dialer.LatenciesNSnapshot) []time.Duration {
+	ordered, _ := orderedLatencySamplesWithTimes(snap)
+	return ordered
+}
+
+func orderedLatencySamplesWithTimes(snap dialer.LatenciesNSnapshot) ([]time.Duration, []time.Time) {
 	n := len(snap.Latencies)
 	if n == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]time.Duration, 0, n)
+	outAt := make([]time.Time, 0, n)
 	for i := 0; i < n; i++ {
 		idx := (snap.Head + i) % n
 		out = append(out, snap.Latencies[idx])
+		var at time.Time
+		if idx < len(snap.Times) {
+			at = snap.Times[idx]
+		}
+		outAt = append(outAt, at)
 	}
-	return out
+	return out, outAt
 }
 
 func preferNodeLatencySnapshot(next NodeLatencySnapshot, current NodeLatencySnapshot) bool {

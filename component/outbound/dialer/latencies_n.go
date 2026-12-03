@@ -11,8 +11,10 @@ import (
 )
 
 type LatenciesN struct {
-	N             int
-	latencies     []time.Duration
+	N         int
+	latencies []time.Duration
+	// times[i] is when latencies[i] was probed (zero if unknown, e.g. restored legacy data).
+	times         []time.Time
 	head          int
 	SumNLatencies time.Duration
 
@@ -21,6 +23,7 @@ type LatenciesN struct {
 
 type LatenciesNSnapshot struct {
 	Latencies     []time.Duration
+	Times         []time.Time
 	Head          int
 	SumNLatencies time.Duration
 }
@@ -37,15 +40,24 @@ func NewLatenciesN(n int) *LatenciesN {
 //
 // It is thread-safe.
 func (ln *LatenciesN) AppendLatency(l time.Duration) {
+	ln.AppendLatencyAt(l, time.Now())
+}
+
+// AppendLatencyAt is AppendLatency with an explicit probe time (used by tests / restores).
+func (ln *LatenciesN) AppendLatencyAt(l time.Duration, at time.Time) {
 	ln.mu.Lock()
 	defer ln.mu.Unlock()
 
 	if len(ln.latencies) >= ln.N {
 		ln.SumNLatencies -= ln.latencies[ln.head]
 		ln.latencies[ln.head] = l
+		if len(ln.times) == len(ln.latencies) {
+			ln.times[ln.head] = at
+		}
 		ln.head = (ln.head + 1) % ln.N
 	} else {
 		ln.latencies = append(ln.latencies, l)
+		ln.times = append(ln.times, at)
 	}
 	ln.SumNLatencies += l
 }
@@ -85,6 +97,7 @@ func (ln *LatenciesN) Snapshot() LatenciesNSnapshot {
 	defer ln.mu.Unlock()
 	return LatenciesNSnapshot{
 		Latencies:     append([]time.Duration(nil), ln.latencies...),
+		Times:         append([]time.Time(nil), ln.times...),
 		Head:          ln.head,
 		SumNLatencies: ln.SumNLatencies,
 	}
@@ -94,6 +107,14 @@ func (ln *LatenciesN) Restore(snapshot LatenciesNSnapshot) {
 	ln.mu.Lock()
 	defer ln.mu.Unlock()
 	ln.latencies = append(ln.latencies[:0], snapshot.Latencies...)
+	ln.times = append(ln.times[:0], snapshot.Times...)
+	// Legacy snapshots may lack per-sample times; pad so indices stay aligned.
+	for len(ln.times) < len(ln.latencies) {
+		ln.times = append(ln.times, time.Time{})
+	}
+	if len(ln.times) > len(ln.latencies) {
+		ln.times = ln.times[:len(ln.latencies)]
+	}
 	ln.head = snapshot.Head
 	ln.SumNLatencies = snapshot.SumNLatencies
 }
